@@ -235,15 +235,25 @@ class AudiTokenRefreshError(Exception):
 _REFRESH_REAUTH_ERRORS = frozenset({"invalid_grant"})
 
 
-def _raise_refresh_rejected(context: str, parsed: dict, raw: str) -> NoReturn:
+def _raise_refresh_rejected(
+    context: str, parsed: dict, raw: str, status: int | None = None
+) -> NoReturn:
     """Raise for a refresh-token exchange that returned no access token.
 
     ``invalid_grant`` → AudiAuthError (reauth genuinely needed); anything else →
     AudiTokenRefreshError (retryable, no reauth prompt). Used for both the IDK
     refresh and the mbboauth refresh, so it prefers ``error_description`` (which
     mbboauth returns) for the message while classifying on ``error``.
+
+    ``status`` is folded into the message because the body alone does not say
+    which layer refused. The same ``{"error": ...}`` shape arrives whether the
+    request itself was wrong or CARIAD failed behind the BFF, and those need
+    opposite responses from the user.
     """
     detail = str(parsed.get("error_description") or parsed.get("error") or raw[:200])
+    _LOGGER.debug("%s: HTTP %s, body: %s", context, status, raw[:400])
+    if status is not None:
+        detail = f"{detail} (HTTP {status})"
     if parsed.get("error") in _REFRESH_REAUTH_ERRORS:
         raise AudiAuthError(f"{context}: {detail}")
     raise AudiTokenRefreshError(f"{context}: {detail}")
@@ -1551,9 +1561,19 @@ class AudiService:
         sends.
 
         ``X-QMAuth`` is the CARIAD HMAC assertion the password login has always
-        carried; ``X-Assertion: 0`` declares that no Play Integrity token
-        accompanies the call, which is what lets an off-device client through.
-        The value rotates every 100 seconds, so it is computed per request.
+        carried; the value rotates every 100 seconds, so it is computed per
+        request. The other three are copied from what the myAudi Android client
+        sends, and their exact meaning at this endpoint is not established.
+
+        Measured 2026-10-12: adding these to a refresh moved the failure from
+        ``{"error":"invalid assertion headers"}`` (37-byte body) to
+        ``{"error":"unexpected error from upstream"}`` (42 bytes). So the
+        header check now passes and whatever still fails, fails further in.
+        Two things remain open rather than settled: whether ``X-Assertion:
+        "0"`` is the value the endpoint wants, and whether the hardcoded
+        fallback client id is still allowed to use this grant off-device — the
+        market configuration serves no client id at any version, so that
+        fallback is the only one this integration has ever used.
         """
         headers = {
             "X-QMAuth": self._calculate_X_QMAuth(),
@@ -2058,7 +2078,9 @@ class AudiService:
         )
         result = json.loads(rsptxt)
         if "access_token" not in result:
-            _raise_refresh_rejected("Token refresh rejected", result, rsptxt)
+            _raise_refresh_rejected(
+                "Token refresh rejected", result, rsptxt, getattr(_rsp, "status", None)
+            )
         self._bearer_token_json = result
         await self._finalize_session()
         return self._bearer_token_json.get("refresh_token", refresh_token)
@@ -2212,7 +2234,10 @@ class AudiService:
             refreshed = json.loads(mbboauth_refresh_rsptxt)
             if "access_token" not in refreshed:
                 _raise_refresh_rejected(
-                    "mbboauth refresh rejected", refreshed, mbboauth_refresh_rsptxt
+                    "mbboauth refresh rejected",
+                    refreshed,
+                    mbboauth_refresh_rsptxt,
+                    getattr(mbboauth_refresh_rsp, "status", None),
                 )
             self.vwToken = refreshed
         else:

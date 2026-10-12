@@ -169,11 +169,17 @@ class AudiConnectAccount:
             # instead of retrying something that can never work.
             raise
         except Exception as exception:  # noqa: BLE001
+            # Nothing reaching here is a credential problem: AudiAuthError is
+            # re-raised above, and that is the only exception that means the
+            # stored token cannot be used. Advising a reconfigure on a transient
+            # CARIAD failure is how working config entries get deleted for
+            # nothing, and once logins are being refused a deleted entry cannot
+            # be recreated. So say what this actually is.
             if logError:
                 _LOGGER.error(
-                    "LOGIN: Failed to establish an Audi session: %s. "
-                    "Your stored credentials may no longer be valid; reconfigure "
-                    "the Audi Connect integration to sign in again.",
+                    "LOGIN: Could not establish an Audi session: %s. "
+                    "This is not a credential problem, so the config entry is "
+                    "being kept and the next poll will try again.",
                     str(exception),
                 )
             return False
