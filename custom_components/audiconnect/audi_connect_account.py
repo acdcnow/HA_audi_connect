@@ -2528,3 +2528,99 @@ class AudiConnectVehicle:
     def is_moving_supported(self):
         """Return true if vehicle can move."""
         return True
+
+    @property
+    def lv_battery_voltage(self):
+        """The 12 V battery, in volts.
+
+        An electric Audi tops this up from the traction battery, so a reading
+        that keeps sliding is the car saying it has stopped doing that.
+        """
+        if self.lv_battery_voltage_supported:
+            return parse_float(self._vehicle.state.get("lvBatteryVoltage"))
+
+    @property
+    def lv_battery_voltage_supported(self):
+        return parse_float(self._vehicle.state.get("lvBatteryVoltage")) is not None
+
+    @property
+    def lv_battery_low(self):
+        """True below 11.5 V, the threshold the other CARIAD clients use."""
+        voltage = self.lv_battery_voltage
+        if voltage is None:
+            return None
+        return voltage < 11.5
+
+    @property
+    def lv_battery_low_supported(self):
+        return self.lv_battery_voltage_supported
+
+    @property
+    def connection_is_online(self):
+        """Whether the car's telematics modem is reachable right now."""
+        if self.connection_is_online_supported:
+            return self._vehicle.state.get("connectionIsOnline")
+
+    @property
+    def connection_is_online_supported(self):
+        return self._vehicle.state.get("connectionIsOnline") is not None
+
+    @property
+    def daily_power_budget_available(self):
+        """False when the modem is rationing wake-ups to protect the 12 V.
+
+        When this goes false the polls keep working but come back thin and
+        late. It is the car explaining its own silence rather than a fault.
+        """
+        if self.daily_power_budget_available_supported:
+            return self._vehicle.state.get("dailyPowerBudgetAvailable")
+
+    @property
+    def daily_power_budget_available_supported(self):
+        return self._vehicle.state.get("dailyPowerBudgetAvailable") is not None
+
+    @property
+    def battery_support_state(self):
+        """What the car last reported about supporting the 12 V battery."""
+        if self.battery_support_state_supported:
+            return self._vehicle.state.get("batterySupportState")
+
+    @property
+    def battery_support_state_supported(self):
+        return self._vehicle.state.get("batterySupportState") is not None
+
+    @property
+    def battery_state_of_health(self):
+        """Traction battery state of health, in percent."""
+        if self.battery_state_of_health_supported:
+            return parse_float(self._vehicle.state.get("batteryStateOfHealth"))
+
+    @property
+    def battery_state_of_health_supported(self):
+        return parse_float(self._vehicle.state.get("batteryStateOfHealth")) is not None
+
+    @property
+    def usable_battery_capacity(self):
+        """Usable traction battery capacity, in kWh."""
+        if self.usable_battery_capacity_supported:
+            return parse_float(self._vehicle.state.get("usableBatteryCapacity"))
+
+    @property
+    def usable_battery_capacity_supported(self):
+        return parse_float(self._vehicle.state.get("usableBatteryCapacity")) is not None
+
+    @property
+    def tyre_pressure_warning(self):
+        """Whatever the car itself concluded about its tyre pressures.
+
+        The per-wheel readings sit in the same block and are deliberately not
+        read here: their leaf names have not been confirmed against a real
+        payload, and a guessed path yields a sensor that never updates. The
+        discovery script prints the block so the names can be read off it.
+        """
+        if self.tyre_pressure_warning_supported:
+            return self._vehicle.state.get("tyrePressureOverallStatus")
+
+    @property
+    def tyre_pressure_warning_supported(self):
+        return self._vehicle.state.get("tyrePressureOverallStatus") is not None

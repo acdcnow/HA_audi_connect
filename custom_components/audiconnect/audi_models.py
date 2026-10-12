@@ -142,6 +142,64 @@ class VehicleDataResponse:
             data, "LIGHT_STATUS", ["vehicleLights", "lightsStatus", "value", "lights"]
         )
 
+        # Jobs that were already in every poll and got thrown away. Reading
+        # them costs no extra API call: selectivestatus is one request whatever
+        # the job count.
+        #
+        # None of these blocks carries an fs-car textId, so they can only go in
+        # through the state list; the data_fields route needs an entry in
+        # Field.IDS. _tryAppendStateWithTs mutates the path it is handed and
+        # only appends when the value and its carCapturedTimestamp are both
+        # there, so a block that does not report a reading produces no state
+        # rather than a wrong one.
+        self._tryAppendStateWithTs(
+            data,
+            "lvBatteryVoltage",
+            -1,
+            ["lvBattery", "lvBatteryStatus", "value", "batteryVoltage_V"],
+        )
+        # connectionState's own timestamp sits a level above the readings, so
+        # the offset has to reach two levels up rather than to the leaf.
+        connection_state = [
+            "readiness",
+            "readinessStatus",
+            "value",
+            "connectionState",
+        ]
+        self._tryAppendStateWithTs(
+            data, "connectionIsOnline", -2, [*connection_state, "isOnline"]
+        )
+        self._tryAppendStateWithTs(
+            data,
+            "dailyPowerBudgetAvailable",
+            -2,
+            [*connection_state, "dailyPowerBudgetAvailable"],
+        )
+        self._tryAppendStateWithTs(
+            data,
+            "batterySupportState",
+            -1,
+            ["batterySupport", "batterySupportStatus", "value", "batterySupport"],
+        )
+        self._tryAppendStateWithTs(
+            data,
+            "batteryStateOfHealth",
+            -1,
+            ["batteryHealthState", "stateOfHealth", "value", "ubeIndicator_pct"],
+        )
+        self._tryAppendStateWithTs(
+            data,
+            "usableBatteryCapacity",
+            -1,
+            ["batteryHealthState", "stateOfHealth", "value", "usableBatteryCapacity"],
+        )
+        self._tryAppendStateWithTs(
+            data,
+            "tyrePressureOverallStatus",
+            -1,
+            ["tyrePressure", "tyrePressureStatus", "value", "overallStatus"],
+        )
+
         self.appendWindowState(data)
         self.appendDoorState(data)
 

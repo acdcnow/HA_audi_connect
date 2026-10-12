@@ -184,6 +184,36 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[AudiBinarySensorEntityDescription, ...] = (
         device_class=BinarySensorDeviceClass.MOVING,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
+    AudiBinarySensorEntityDescription(
+        key="lv_battery_low",
+        attr_key="lv_battery_low",
+        name="12V battery low",
+        icon="mdi:battery-alert",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    AudiBinarySensorEntityDescription(
+        key="connection_is_online",
+        attr_key="connection_is_online",
+        name="Connection online",
+        icon="mdi:access-point-network",
+        device_class=BinarySensorDeviceClass.CONNECTIVITY,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    AudiBinarySensorEntityDescription(
+        key="daily_power_budget_available",
+        attr_key="daily_power_budget_available",
+        name="Daily power budget available",
+        icon="mdi:gauge",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    AudiBinarySensorEntityDescription(
+        key="tyre_pressure_warning",
+        attr_key="tyre_pressure_warning",
+        name="Tyre pressure warning",
+        icon="mdi:car-tire-alert",
+        device_class=BinarySensorDeviceClass.PROBLEM,
+    ),
 )
 
 
