@@ -207,6 +207,10 @@ REQUEST_FAILED = "request_failed"
 # other scopes cover account identity and the CARIAD BFF vehicle data.
 DEVICE_CODE_SCOPE = "openid mbb profile badge cars dealers vin"
 
+# myAudi Android package. The IDK token endpoint treats callers as an app, and
+# the assertion headers sent with every IDK grant carry this name.
+IDK_ANDROID_PACKAGE_NAME = "de.myaudi.mobile.assistant"
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -1534,6 +1538,30 @@ class AudiService:
         # v1:01da27b0:fbdb6e4ba3109bc68040cb83f380796f4d3bb178a626c4cc7e166815b806e4b5
         return "v1:01da27b0:" + xqmauth_val
 
+    def _idk_assertion_headers(self) -> dict[str, str]:
+        """App-assertion headers for the CARIAD IDK token and device endpoints.
+
+        Until 2026-10-12 the ``refresh_token`` and ``device_code`` grants were
+        accepted without these. They are not any more: a refresh comes back as
+        ``{"error":"invalid assertion headers"}`` and a device authorization
+        as ``unauthorized_client``. Neither is fixable by signing in again —
+        the request itself is missing the headers the myAudi Android client
+        sends.
+
+        ``X-QMAuth`` is the CARIAD HMAC assertion the password login has always
+        carried; ``X-Assertion: 0`` declares that no Play Integrity token
+        accompanies the call, which is what lets an off-device client through.
+        The value rotates every 100 seconds, so it is computed per request.
+        """
+        headers = {
+            "X-QMAuth": self._calculate_X_QMAuth(),
+            "X-Platform": "android",
+            "X-Android-Package-Name": IDK_ANDROID_PACKAGE_NAME,
+            "X-Assertion": "0",
+        }
+        _LOGGER.debug("IDK assertion headers attached: %s", sorted(headers))
+        return headers
+
     # TR/2021-12-01: Refresh token before it expires
     # returns True when refresh was required and successful, otherwise False
     async def refresh_token_if_necessary(self, elapsed_sec: int) -> bool:
@@ -1598,6 +1626,7 @@ class AudiService:
             headers = {
                 "Accept": "application/json",
                 "Accept-Charset": "utf-8",
+                **self._idk_assertion_headers(),
                 "User-Agent": AudiAPI.HDR_USER_AGENT,
                 "Content-Type": "application/x-www-form-urlencoded",
             }
@@ -1878,7 +1907,7 @@ class AudiService:
         headers = {
             "Accept": "application/json",
             "Accept-Charset": "utf-8",
-            "X-QMAuth": self._calculate_X_QMAuth(),
+            **self._idk_assertion_headers(),
             "User-Agent": AudiAPI.HDR_USER_AGENT,
             "Content-Type": "application/x-www-form-urlencoded",
         }
@@ -1919,13 +1948,15 @@ class AudiService:
 
         Returns the response containing ``user_code``, ``verification_uri`` /
         ``verification_uri_complete``, ``device_code``, ``interval`` and
-        ``expires_in``. The user approves the ``user_code`` in a browser. This
-        grant does not require a Play Integrity attestation header.
+        ``expires_in``. The user approves the ``user_code`` in a browser. No Play
+        Integrity token is presented; the app-assertion headers say so — see
+        `_idk_assertion_headers`.
         """
         await self._discover_endpoints()
         headers = {
             "Accept": "application/json",
             "Accept-Charset": "utf-8",
+            **self._idk_assertion_headers(),
             "X-App-Version": AudiAPI.HDR_XAPP_VERSION,
             "X-App-Name": "myAudi",
             "User-Agent": AudiAPI.HDR_USER_AGENT,
@@ -1954,12 +1985,12 @@ class AudiService:
 
         Returns one of ``"ok"``, ``"authorization_pending"``, ``"slow_down"``,
         ``"expired"``, ``"denied"`` or ``"error"``. On ``"ok"`` the IDK bearer
-        token is stored and the AZS + mbboauth session tokens are derived. No
-        attestation header is sent.
+        token is stored and the AZS + mbboauth session tokens are derived.
         """
         headers = {
             "Accept": "application/json",
             "Accept-Charset": "utf-8",
+            **self._idk_assertion_headers(),
             "User-Agent": AudiAPI.HDR_USER_AGENT,
             "Content-Type": "application/x-www-form-urlencoded",
         }
@@ -1997,13 +2028,14 @@ class AudiService:
     async def login_with_refresh_token(self, refresh_token: str) -> str:
         """Obtain a session from a stored IDK refresh token.
 
-        Uses the standard ``refresh_token`` grant, which needs no Play Integrity
-        attestation. Returns the (possibly rotated) refresh token to persist.
+        Uses the standard ``refresh_token`` grant. Returns the (possibly rotated)
+        refresh token to persist.
         """
         await self._discover_endpoints()
         headers = {
             "Accept": "application/json",
             "Accept-Charset": "utf-8",
+            **self._idk_assertion_headers(),
             "User-Agent": AudiAPI.HDR_USER_AGENT,
             "Content-Type": "application/x-www-form-urlencoded",
         }
