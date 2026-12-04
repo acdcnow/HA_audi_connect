@@ -12,6 +12,7 @@
       "authorization_pending": "Anmeldung noch nicht erkannt. Bestätigen Sie die Anfrage in Ihrem Browser und klicken Sie dann auf OK.",
       "device_auth_failed": "Die Geräteanmeldung ist fehlgeschlagen. Bitte beginnen Sie erneut.",
       "invalid_credentials": "Ungültige Anmeldeinformationen",
+      "attestation_required": "Audi hat die Anmeldung abgelehnt, weil für diese Kontoregion die Browseranmeldung erforderlich ist. Ändern Sie die Anmeldemethode unter Neu konfigurieren und wählen Sie „Browseranmeldung (Auth0)“.",
       "invalid_auth0_callback": "Die myAudi-Rückruf-URL ist ungültig oder gehört zu einem anderen Anmeldeversuch.",
       "auth0_denied": "Die Audi-Anmeldung wurde abgebrochen oder abgelehnt.",
       "auth0_auth_failed": "Audi hat den Autorisierungscode abgelehnt. Bitte starten Sie die Anmeldung erneut.",
@@ -20,16 +21,18 @@
     "step": {
       "user": {
         "title": "Audi Connect",
-        "description": "Legen Sie Ihre Kontooptionen fest. Im nächsten Schritt melden Sie sich in einem Browser mit Ihrem Audi-Konto an.",
+        "description": "Legen Sie Ihre Kontooptionen fest und wählen Sie, wie Home Assistant sich bei Ihrem Audi-Konto anmelden soll.",
         "data": {
           "spin": "S-PIN",
           "region": "Region",
           "scan_interval": "Abfrageintervall",
-          "api_level": "API-Level"
+          "api_level": "API-Level",
+          "login_method": "Anmeldemethode"
         },
         "data_description": {
           "spin": "Optionale S-PIN, erforderlich für Fahrzeugaktionen wie Ver-/Entriegeln und Motorstart.",
-          "api_level": "Bei Audi-Fahrzeugen variiert die Struktur der API-Anfragen je nach Modell. Neuere Fahrzeuge verwenden eine aktualisierte Datenstruktur als ältere Modelle. Dies kann später über die Option Neu konfigurieren geändert werden."
+          "api_level": "Bei Audi-Fahrzeugen variiert die Struktur der API-Anfragen je nach Modell. Neuere Fahrzeuge verwenden eine aktualisierte Datenstruktur als ältere Modelle. Dies kann später über die Option Neu konfigurieren geändert werden.",
+          "login_method": "Automatisch verwendet die Browseranmeldung in Europa und Kanada und sonst Benutzername/Passwort. Die Browseranmeldung funktioniert in jeder Region; Benutzername/Passwort und Gerätecode funktionieren nur außerhalb von Europa und Kanada."
         }
       },
       "device": {
@@ -45,12 +48,14 @@
         "data": {
           "spin": "S-PIN",
           "region": "Region",
-          "api_level": "API-Level"
+          "api_level": "API-Level",
+          "login_method": "Anmeldemethode"
         },
         "data_description": {
           "spin": "Optionale S-PIN für Fahrzeugaktionen wie Ver-/Entriegeln.",
           "region": "Die Ihrem Audi Connect-Konto zugeordnete Region.",
-          "api_level": "Bei Audi-Fahrzeugen variiert die Struktur der API-Anfragen je nach Modell. Neuere Fahrzeuge verwenden eine aktualisierte Datenstruktur als ältere Modelle."
+          "api_level": "Bei Audi-Fahrzeugen variiert die Struktur der API-Anfragen je nach Modell. Neuere Fahrzeuge verwenden eine aktualisierte Datenstruktur als ältere Modelle.",
+          "login_method": "Eine Änderung erfordert eine erneute Anmeldung mit der neuen Methode."
         }
       },
       "credentials": {
@@ -71,14 +76,14 @@
       },
       "auth0": {
         "title": "Bei Audi anmelden",
-        "description": "Öffnen Sie [{authorization_url}]({authorization_url}) in einem privaten Browserfenster und melden Sie sich an. Audi leitet Sie anschließend auf eine lokale Adresse (localhost) weiter, bei der eine Verbindungsfehlermeldung erscheinen kann. Das ist normal. Kopieren Sie die vollständige URL aus der Adressleiste des Browsers und fügen Sie sie unten ein.",
+        "description": "Öffnen Sie [{authorization_url}]({authorization_url}) in einem privaten Browserfenster und melden Sie sich an. Audi leitet Sie anschließend auf eine lokale Adresse (localhost) weiter, bei der eine Verbindungsfehlermeldung erscheinen kann. Das ist normal. Kopieren Sie die vollständige URL aus der Adressleiste des Browsers und fügen Sie sie unten ein. Wenn Ihr Browser keine Adressleiste anzeigt, genügt auch der Code allein.",
         "data": {
           "callback_url": "myAudi-Rückruf-URL"
         }
       },
       "reauth_auth0": {
         "title": "Erneut bei Audi authentifizieren",
-        "description": "Öffnen Sie [{authorization_url}]({authorization_url}) in einem privaten Browserfenster und melden Sie sich erneut an. Audi leitet Sie anschließend auf eine lokale Adresse (localhost) weiter, bei der eine Verbindungsfehlermeldung erscheinen kann. Das ist normal. Kopieren Sie die vollständige URL aus der Adressleiste des Browsers und fügen Sie sie unten ein.",
+        "description": "Öffnen Sie [{authorization_url}]({authorization_url}) in einem privaten Browserfenster und melden Sie sich erneut an. Audi leitet Sie anschließend auf eine lokale Adresse (localhost) weiter, bei der eine Verbindungsfehlermeldung erscheinen kann. Das ist normal. Kopieren Sie die vollständige URL aus der Adressleiste des Browsers und fügen Sie sie unten ein. Wenn Ihr Browser keine Adressleiste anzeigt, genügt auch der Code allein.",
         "data": {
           "callback_url": "myAudi-Rückruf-URL"
         }
@@ -107,6 +112,14 @@
     }
   },
   "selector": {
+    "login_method": {
+      "options": {
+        "auto": "Automatisch (empfohlen)",
+        "auth0": "Browseranmeldung (Auth0)",
+        "credentials": "Benutzername und Passwort",
+        "device": "Gerätecode"
+      }
+    },
     "vehicle_actions": {
       "options": {
         "lock": "Sperren",

@@ -32,8 +32,10 @@ from .audi_services import AudiAuthError, AudiTokenRefreshError
 from .const import (
     API_LEVELS,
     AUTH0_REDIRECT_URI,
+    AUTH0_REFRESH_TOKEN_PREFIX,
     CONF_API_LEVEL,
     CONF_FILTER_VINS,
+    CONF_LOGIN_METHOD,
     CONF_PASSWORD,
     CONF_REFRESH_AFTER_ACTION,
     CONF_REFRESH_TOKEN,
@@ -46,11 +48,15 @@ from .const import (
     DEFAULT_API_LEVEL,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    LOGIN_METHOD_AUTH0,
+    LOGIN_METHOD_AUTO,
+    LOGIN_METHOD_DEVICE,
+    LOGIN_METHODS,
     MIN_UPDATE_INTERVAL,
     REGIONS,
     UPDATE_SLEEP,
-    entry_uses_auth0,
-    uses_auth0,
+    entry_login_method,
+    resolve_login_method,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -69,22 +75,61 @@ def _generate_auth0_pkce() -> tuple[str, str, str]:
 
 
 def _parse_auth0_callback(callback_url: str, expected_state: str) -> str:
-    """Validate a myAudi callback and return its authorization code."""
-    parsed = urlparse(callback_url.strip())
+    """Validate a myAudi callback and return its authorization code.
+
+    Accepts the complete redirect URL, the redirect without its ``http://`` (a
+    mobile browser hides the scheme), the bare query string, or only the code.
+    A bare code carries no ``state``, but the PKCE verifier it is exchanged with
+    binds it to this flow, so an unrelated string fails at the token endpoint
+    instead of signing in to another account.
+    """
+    text = (callback_url or "").strip()
+    if not text:
+        raise ValueError("invalid_auth0_callback")
+
+    if "://" not in text and "?" not in text and "#" not in text:
+        # A bare authorization code (it may contain "=" padding), or a pasted
+        # parameter list, which is parsed like a query below.
+        looks_like_params = any(
+            token in text for token in ("code=", "state=", "error=")
+        )
+        if not looks_like_params:
+            if any(char.isspace() for char in text):
+                raise ValueError("invalid_auth0_callback")
+            return text
+        text = "?" + text
+
+    if text.startswith("localhost"):
+        text = "http://" + text
+    elif text.startswith("?"):
+        text = AUTH0_REDIRECT_URI + text
+
+    try:
+        parsed = urlparse(text)
+        scheme, hostname, port, path = (
+            parsed.scheme,
+            parsed.hostname,
+            parsed.port,
+            parsed.path,
+        )
+    except ValueError:
+        # A malformed authority (a code pasted into the port position, say)
+        # raises here, and the exception text can carry the pasted secret.
+        raise ValueError("invalid_auth0_callback") from None
+
     expected = urlparse(AUTH0_REDIRECT_URI)
-    params = parse_qs(parsed.query)
-    if (
-        parsed.scheme,
-        parsed.hostname,
-        parsed.port,
-        parsed.path,
-    ) != (
+    if (scheme, hostname, port, path.rstrip("/")) != (
         expected.scheme,
         expected.hostname,
         expected.port,
-        expected.path,
+        expected.path.rstrip("/"),
     ):
         raise ValueError("invalid_auth0_callback")
+
+    # Some providers put the parameters in the fragment, so read it first and
+    # let the query (where the code flow answers) win when both are present.
+    params = parse_qs(parsed.fragment)
+    params.update(parse_qs(parsed.query))
     if params.get("error"):
         raise ValueError("auth0_denied")
     state = (params.get("state") or [None])[0]
@@ -94,8 +139,19 @@ def _parse_auth0_callback(callback_url: str, expected_state: str) -> str:
     return code
 
 
+def _entry_has_credentials(entry_data: Mapping[str, Any], method: str) -> bool:
+    """Return whether an entry already holds a credential for a sign-in method."""
+    if method == LOGIN_METHOD_AUTH0:
+        token = entry_data.get(CONF_REFRESH_TOKEN)
+        return isinstance(token, str) and token.startswith(AUTH0_REFRESH_TOKEN_PREFIX)
+    if method == LOGIN_METHOD_DEVICE:
+        token = entry_data.get(CONF_REFRESH_TOKEN)
+        return bool(token) and not str(token).startswith(AUTH0_REFRESH_TOKEN_PREFIX)
+    return bool(entry_data.get(CONF_USERNAME) and entry_data.get(CONF_PASSWORD))
+
+
 class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
-    VERSION = 3
+    VERSION = 4
 
     def __init__(self) -> None:
         self._flow_data: dict[str, Any] = {}
@@ -107,6 +163,7 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
         self._auth0_state: str | None = None
         self._auth0_authorization_url: str | None = None
         self._reauth_entry: ConfigEntry | None = None
+        self._reconfigure_entry: ConfigEntry | None = None
 
     def _build_connection(
         self, username: str | None = None, password: str | None = None
@@ -121,22 +178,33 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
             password=password,
         )
 
+    async def _async_start_login(self) -> ConfigFlowResult:
+        """Continue with the sign-in step the chosen method needs."""
+        method = self._flow_data.get(CONF_LOGIN_METHOD)
+        if method == LOGIN_METHOD_AUTH0:
+            return await self.async_step_auth0()
+        if method == LOGIN_METHOD_DEVICE:
+            return await self.async_step_device()
+        return await self.async_step_credentials()
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if user_input is not None:
+            region = REGION_OPTIONS[user_input[CONF_REGION]]
             self._flow_data = {
-                CONF_REGION: REGION_OPTIONS[user_input[CONF_REGION]],
+                CONF_REGION: region,
                 CONF_SPIN: user_input.get(CONF_SPIN),
                 CONF_API_LEVEL: int(user_input[CONF_API_LEVEL]),
                 CONF_SCAN_INTERVAL: max(
                     int(user_input.get(CONF_SCAN_INTERVAL, DEFAULT_UPDATE_INTERVAL)),
                     MIN_UPDATE_INTERVAL,
                 ),
+                CONF_LOGIN_METHOD: resolve_login_method(
+                    user_input.get(CONF_LOGIN_METHOD), region
+                ),
             }
-            if uses_auth0(self._flow_data[CONF_REGION]):
-                return await self.async_step_auth0()
-            return await self.async_step_credentials()
+            return await self._async_start_login()
 
         return self.async_show_form(
             step_id="user",
@@ -165,6 +233,15 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    vol.Required(
+                        CONF_LOGIN_METHOD, default=LOGIN_METHOD_AUTO
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(LOGIN_METHODS),
+                            mode=SelectSelectorMode.DROPDOWN,
+                            translation_key="login_method",
+                        )
+                    ),
                 }
             ),
         )
@@ -183,8 +260,16 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
                 if await connection.try_login(False):
                     return await self._finish_password_login(username, password)
                 errors["base"] = "invalid_credentials"
-            except AudiAuthError:
-                errors["base"] = "invalid_credentials"
+            except AudiAuthError as err:
+                # Audi's attestation check answers "invalid assertion headers"
+                # at the token exchange. Telling that user their password is
+                # wrong sends them looking for a problem they do not have.
+                message = str(err).lower()
+                errors["base"] = (
+                    "attestation_required"
+                    if "assertion" in message or "attestation" in message
+                    else "invalid_credentials"
+                )
             except Exception:
                 _LOGGER.exception("Audi password login failed")
                 errors["base"] = "unexpected"
@@ -211,7 +296,22 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _finish_password_login(
         self, username: str, password: str
     ) -> ConfigFlowResult:
-        """Persist a username/password entry (or update it on reauth)."""
+        """Persist a username/password entry (or update it on reauth/reconfigure)."""
+        if self._reconfigure_entry is not None:
+            # The sign-in method or region changed, so the stored refresh token
+            # (if any) belongs to a different flow and is dropped.
+            data = {
+                **self._reconfigure_entry.data,
+                **self._flow_data,
+                CONF_USERNAME: username,
+                CONF_PASSWORD: password,
+            }
+            data.pop(CONF_REFRESH_TOKEN, None)
+            self.hass.config_entries.async_schedule_reload(
+                self._reconfigure_entry.entry_id
+            )
+            return self.async_update_and_abort(self._reconfigure_entry, data=data)
+
         if self._reauth_entry is not None:
             # Schedule the reload ourselves: async_update_reload_and_abort is
             # deprecated (HA 2026.12) for entries that register an update
@@ -237,6 +337,22 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
             },
         )
 
+    async def _async_ensure_auth0_url(self) -> bool:
+        """Make sure a sign-in URL exists; return False when Audi refused one."""
+        if self._auth0_authorization_url is not None:
+            return True
+        try:
+            verifier, challenge, state = _generate_auth0_pkce()
+            self._auth0_authorization_url = (
+                await self._connection.get_auth0_authorization_url(challenge, state)
+            )
+        except Exception:
+            _LOGGER.exception("Audi Auth0 authorization failed")
+            return False
+        self._auth0_verifier = verifier
+        self._auth0_state = state
+        return True
+
     async def async_step_auth0(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -245,18 +361,8 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._connection is None:
             self._connection = self._build_connection()
 
-        if self._auth0_authorization_url is None:
-            verifier, challenge, state = _generate_auth0_pkce()
-            try:
-                authorization_url = await self._connection.get_auth0_authorization_url(
-                    challenge, state
-                )
-            except Exception:
-                _LOGGER.exception("Audi Auth0 authorization failed")
-                return self.async_abort(reason="auth0_auth_failed")
-            self._auth0_verifier = verifier
-            self._auth0_state = state
-            self._auth0_authorization_url = authorization_url
+        if not await self._async_ensure_auth0_url():
+            return self.async_abort(reason="auth0_auth_failed")
 
         if user_input is not None:
             assert self._auth0_state is not None
@@ -273,12 +379,21 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
                         code, self._auth0_verifier
                     )
                 except (AudiAuthError, AudiTokenRefreshError):
+                    # The code is single use, so the link that produced it is
+                    # spent. Clear it to have the re-rendered form show a new
+                    # authorize URL instead of one that can only fail again.
+                    self._auth0_authorization_url = None
+                    self._auth0_state = None
+                    self._auth0_verifier = None
                     errors["base"] = "auth0_auth_failed"
                 except Exception:
                     _LOGGER.exception("Audi Auth0 token exchange failed")
                     errors["base"] = "unexpected"
                 else:
                     return await self._finish_token_login()
+
+        if not await self._async_ensure_auth0_url():
+            return self.async_abort(reason="auth0_auth_failed")
 
         step_id = "reauth_auth0" if self._reauth_entry is not None else "auth0"
         return self.async_show_form(
@@ -354,6 +469,21 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
             # Approved but no refresh token issued; do not persist a dead entry.
             return self.async_abort(reason="device_auth_failed")
 
+        if self._reconfigure_entry is not None:
+            # A reconfigure that switched sign-in method: the entry data is
+            # replaced, not merged, so nothing from the old method survives.
+            data = {
+                **self._reconfigure_entry.data,
+                **self._flow_data,
+                CONF_REFRESH_TOKEN: refresh_token,
+            }
+            data.pop(CONF_USERNAME, None)
+            data.pop(CONF_PASSWORD, None)
+            self.hass.config_entries.async_schedule_reload(
+                self._reconfigure_entry.entry_id
+            )
+            return self.async_update_and_abort(self._reconfigure_entry, data=data)
+
         if self._reauth_entry is not None:
             # Schedule the reload ourselves (see _finish_password_login). A
             # token reauth only changes the refresh token, which the
@@ -387,6 +517,7 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
             CONF_API_LEVEL: self._reauth_entry.data.get(
                 CONF_API_LEVEL, DEFAULT_API_LEVEL
             ),
+            CONF_LOGIN_METHOD: entry_login_method(self._reauth_entry.data),
         }
         return await self.async_step_reauth_confirm()
 
@@ -394,8 +525,11 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         assert self._reauth_entry is not None
-        if entry_uses_auth0(self._reauth_entry.data):
+        method = entry_login_method(self._reauth_entry.data)
+        if method == LOGIN_METHOD_AUTH0:
             return await self.async_step_auth0(user_input)
+        if method == LOGIN_METHOD_DEVICE:
+            return await self.async_step_device(user_input)
         return await self.async_step_credentials(user_input)
 
     async def async_step_reauth_credentials(
@@ -414,16 +548,37 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         reconfigure_entry = self._get_reconfigure_entry()
+        self._reconfigure_entry = reconfigure_entry
+        current_method = entry_login_method(reconfigure_entry.data)
 
         if user_input is not None:
+            region = REGION_OPTIONS[user_input[CONF_REGION]]
+            method = resolve_login_method(
+                user_input.get(CONF_LOGIN_METHOD, current_method), region
+            )
+            self._flow_data = {
+                CONF_SPIN: user_input.get(CONF_SPIN),
+                CONF_REGION: region,
+                CONF_API_LEVEL: int(user_input[CONF_API_LEVEL]),
+                CONF_LOGIN_METHOD: method,
+            }
+            if method != current_method or not _entry_has_credentials(
+                reconfigure_entry.data, method
+            ):
+                # A different method — or one the entry holds no credential for
+                # — has to sign in now; saving it otherwise leaves an entry that
+                # cannot authenticate (a password entry moved to Auth0, say).
+                return await self._async_start_login()
+
             # Schedule the reload ourselves (see _finish_password_login).
             self.hass.config_entries.async_schedule_reload(reconfigure_entry.entry_id)
             return self.async_update_and_abort(
                 reconfigure_entry,
                 data_updates={
-                    CONF_SPIN: user_input.get(CONF_SPIN),
-                    CONF_REGION: REGION_OPTIONS[user_input[CONF_REGION]],
-                    CONF_API_LEVEL: int(user_input[CONF_API_LEVEL]),
+                    CONF_SPIN: self._flow_data[CONF_SPIN],
+                    CONF_REGION: region,
+                    CONF_API_LEVEL: self._flow_data[CONF_API_LEVEL],
+                    CONF_LOGIN_METHOD: method,
                 },
             )
 
@@ -469,6 +624,15 @@ class AudiConfigFlow(ConfigFlow, domain=DOMAIN):
                         SelectSelectorConfig(
                             options=[str(level) for level in API_LEVELS],
                             mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_LOGIN_METHOD, default=current_method
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(LOGIN_METHODS),
+                            mode=SelectSelectorMode.DROPDOWN,
+                            translation_key="login_method",
                         )
                     ),
                 }

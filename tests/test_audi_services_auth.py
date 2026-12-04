@@ -12,10 +12,12 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from aiohttp import ClientResponseError
 
 from custom_components.audiconnect.audi_services import (
     AudiAuthError,
     AudiService,
+    AudiTokenRefreshError,
     DEVICE_CODE_SCOPE,
 )
 
@@ -54,6 +56,7 @@ AUTH0_TOKEN_OK = {
 
 class FakeResponse:
     cookies = {"fake": "cookie"}
+    status = 200
 
 
 class FakeAudiAPI:
@@ -66,8 +69,14 @@ class FakeAudiAPI:
         # Overridable per-test: response for the IDK token endpoint.
         self.token_endpoint_response: dict[str, Any] = IDK_TOKEN_OK
         self.auth0_token_endpoint_response: dict[str, Any] = AUTH0_TOKEN_OK
+        # Overridable per-test: raw (non-JSON) body for the Auth0 endpoint.
+        self.auth0_token_raw: str | None = None
         self.vehicle_information_response: dict[str, Any] | None = None
         self.mbb_auth_includes_refresh = True
+        # Overridable per-test: outcomes for the BFF lock/unlock routes.
+        self.lock_response: Any = {"data": {"requestID": "req-lock"}}
+        self.lock_error: ClientResponseError | None = None
+        self.lock_error_suffix: str | None = None
 
     def use_token(self, token) -> None:
         self.token = token
@@ -87,6 +96,8 @@ class FakeAudiAPI:
         **kwargs: Any,
     ) -> Any:
         self.calls.append((method, url, data))
+        if url == AUTH0_TOKEN_ENDPOINT and self.auth0_token_raw is not None:
+            return FakeResponse(), self.auth0_token_raw
         body = self._dispatch(method, url, data)
         if rsp_wtxt:
             return FakeResponse(), json.dumps(body)
@@ -126,6 +137,14 @@ class FakeAudiAPI:
             return self.token_endpoint_response
         if url == AUTH0_TOKEN_ENDPOINT:
             return self.auth0_token_endpoint_response
+        if "/vehicle/v1/vehicles/" in url and url.endswith(
+            ("/access/lock", "/access/unlock", "/access/lock-unlock")
+        ):
+            if self.lock_error is not None and (
+                self.lock_error_suffix is None or url.endswith(self.lock_error_suffix)
+            ):
+                raise self.lock_error
+            return self.lock_response
         if url == AZS_BASE + "/token":
             return {"access_token": "azs-access", "token_type": "bearer"}
         if url == MBB_BASE + "/mobile/register/v1":
@@ -385,3 +404,87 @@ async def test_refresh_if_necessary_rejected_raises_auth_error(service, api):
 
     with pytest.raises(AudiAuthError):
         await service.refresh_token_if_necessary(3400)
+
+
+async def test_discovery_is_cached_between_attempts(service, api):
+    await service.request_device_code()
+    api.calls.clear()
+
+    await service.get_auth0_authorization_url("challenge", "state")
+
+    # The cached market configuration is reused: no discovery requests.
+    assert api.calls == []
+
+
+async def test_invalid_client_clears_the_discovery_cache(service, api):
+    await service.request_device_code()
+    api.auth0_token_endpoint_response = {"error": "invalid_client"}
+
+    with pytest.raises(AudiTokenRefreshError):
+        await service.login_with_refresh_token(f"{AUTH0_PREFIX}auth0-refresh-1")
+
+    # The next attempt must ask Audi for the current client id again.
+    assert service._discovered_at == 0.0
+
+
+async def test_non_json_token_response_is_retryable(service, api):
+    await service.request_device_code()
+    api.auth0_token_raw = "<html>bad gateway</html>"
+
+    with pytest.raises(AudiTokenRefreshError, match="without a JSON body"):
+        await service.login_with_refresh_token(f"{AUTH0_PREFIX}auth0-refresh-1")
+
+
+async def test_auth0_lock_uses_the_cariad_access_route(service, api, monkeypatch):
+    service._uses_auth0 = True
+    service._bearer_token_json = {"access_token": "auth0-access"}
+    service._spin = "1234"
+    confirmed: list[str] = []
+
+    async def confirm(vin: str, request_id: str) -> None:
+        confirmed.append(request_id)
+
+    monkeypatch.setattr(service, "check_bff_request_succeeded", confirm)
+
+    await service.set_vehicle_lock("WAUZZZ4M1RD012345", True)
+
+    method, url, body = api.calls[-1]
+    assert method == "POST"
+    assert url.endswith("/vehicle/v1/vehicles/WAUZZZ4M1RD012345/access/lock")
+    assert json.loads(body) == {"spin": "1234"}
+    assert confirmed == ["req-lock"]
+
+
+async def test_auth0_lock_falls_back_to_the_combined_route(service, api, monkeypatch):
+    service._uses_auth0 = True
+    service._bearer_token_json = {"access_token": "auth0-access"}
+    api.lock_error = ClientResponseError(None, (), status=404)
+    api.lock_error_suffix = "/access/unlock"
+
+    async def confirm(vin: str, request_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(service, "check_bff_request_succeeded", confirm)
+
+    await service.set_vehicle_lock("WAUZZZ4M1RD012345", False)
+
+    assert api.calls[-1][1].endswith("/access/lock-unlock")
+    assert json.loads(api.calls[-1][2]) == {"action": "unlock"}
+
+
+async def test_legacy_lock_keeps_the_rolesrights_flow(service, api, monkeypatch):
+    used: list[bool] = []
+
+    async def bff(vin: str, lock: bool) -> None:
+        used.append(True)
+
+    async def security_token(vin: str, action: str) -> str:
+        raise RuntimeError("legacy rolesrights path")
+
+    monkeypatch.setattr(service, "_set_vehicle_lock_bff", bff)
+    monkeypatch.setattr(service, "_get_security_token", security_token)
+
+    with pytest.raises(RuntimeError, match="legacy rolesrights path"):
+        await service.set_vehicle_lock("WAUZZZ4M1RD012345", True)
+
+    assert used == []

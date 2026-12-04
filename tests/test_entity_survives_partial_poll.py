@@ -59,7 +59,17 @@ class StubHass:
 
     def __init__(self):
         self.data = {}
-        self.config = type("C", (), {"config_dir": "/tmp"})()
+        self.config = type(
+            "C",
+            (),
+            {
+                "config_dir": "/tmp",
+                # EntityRegistry builds its Store eagerly since 2026.12.
+                "path": staticmethod(
+                    lambda *parts: "/tmp/" + "/".join(str(part) for part in parts)
+                ),
+            },
+        )()
         self.bus = type(
             "B",
             (),
@@ -76,8 +86,10 @@ class StubHass:
 def hass():
     hass = StubHass()
     registry = er.EntityRegistry(hass)
-    registry.entities = er.EntityRegistryItems()
+    # 2026.12 leaves these to the loader, which a stub hass never runs.
+    registry.entities = er.EntityRegistryItems(hass)
     registry.deleted_entities = {}
+    registry.settings = er.EntityRegistrySettings()
     registry._entities_data = registry.entities.data
     registry.async_schedule_save = lambda: None
     hass.data[er.DATA_REGISTRY] = registry

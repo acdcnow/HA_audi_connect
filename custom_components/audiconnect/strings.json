@@ -12,6 +12,7 @@
       "authorization_pending": "Sign-in not detected yet. Approve the request in your browser, then press OK.",
       "device_auth_failed": "Device sign-in failed. Please start again.",
       "invalid_credentials": "Invalid credentials",
+      "attestation_required": "Audi rejected the sign-in because this account region requires the browser sign-in. Change the sign-in method under Reconfigure and choose \"Browser sign-in (Auth0)\".",
       "invalid_auth0_callback": "The myAudi callback URL is invalid or belongs to a different sign-in attempt.",
       "auth0_denied": "Audi sign-in was cancelled or denied.",
       "auth0_auth_failed": "Audi rejected the authorization code. Start the sign-in again.",
@@ -20,16 +21,18 @@
     "step": {
       "user": {
         "title": "Audi Connect",
-        "description": "Set your account options. On the next screen you will sign in with your Audi account in a browser.",
+        "description": "Set your account options, then choose how Home Assistant should sign in to your Audi account.",
         "data": {
           "spin": "S-PIN",
           "region": "Region",
           "scan_interval": "Scan interval",
-          "api_level": "API Level"
+          "api_level": "API Level",
+          "login_method": "Sign-in method"
         },
         "data_description": {
           "spin": "Optional S-PIN, required for vehicle actions such as lock/unlock and engine start.",
-          "api_level": "For Audi vehicles, the API request data structure varies by model. Newer vehicles use an updated data structure compared to older models. This can be changed later via the Reconfigure option."
+          "api_level": "For Audi vehicles, the API request data structure varies by model. Newer vehicles use an updated data structure compared to older models. This can be changed later via the Reconfigure option.",
+          "login_method": "Automatic uses browser sign-in in Europe and Canada and username/password elsewhere. Browser sign-in works in every region; username/password and device code only work outside Europe and Canada."
         }
       },
       "device": {
@@ -38,14 +41,14 @@
       },
       "auth0": {
         "title": "Sign in to Audi",
-        "description": "Open [{authorization_url}]({authorization_url}) in a private browser window and sign in. Audi then redirects to a localhost page that may show an unable-to-connect error; this is expected. Copy the complete URL from the browser address bar and paste it below.",
+        "description": "Open [{authorization_url}]({authorization_url}) in a private browser window and sign in. Audi then redirects to a localhost page that may show an unable-to-connect error; this is expected. Copy the complete URL from the browser address bar and paste it below. Pasting only the code also works if your browser does not show the address bar.",
         "data": {
           "callback_url": "myAudi callback URL"
         }
       },
       "reauth_auth0": {
         "title": "Re-authenticate with Audi",
-        "description": "Open [{authorization_url}]({authorization_url}) in a private browser window and sign in. Audi then redirects to a localhost page that may show an unable-to-connect error; this is expected. Copy the complete URL from the browser address bar and paste it below.",
+        "description": "Open [{authorization_url}]({authorization_url}) in a private browser window and sign in. Audi then redirects to a localhost page that may show an unable-to-connect error; this is expected. Copy the complete URL from the browser address bar and paste it below. Pasting only the code also works if your browser does not show the address bar.",
         "data": {
           "callback_url": "myAudi callback URL"
         }
@@ -59,12 +62,14 @@
         "data": {
           "spin": "S-PIN",
           "region": "Region",
-          "api_level": "API Level"
+          "api_level": "API Level",
+          "login_method": "Sign-in method"
         },
         "data_description": {
           "spin": "Optional S-PIN for vehicle actions such as lock/unlock.",
           "region": "The region associated with your Audi Connect account.",
-          "api_level": "For Audi vehicles, the API request data structure varies by model. Newer vehicles use an updated data structure compared to older models."
+          "api_level": "For Audi vehicles, the API request data structure varies by model. Newer vehicles use an updated data structure compared to older models.",
+          "login_method": "Changing this asks you to sign in again with the new method."
         }
       },
       "credentials": {
@@ -107,6 +112,14 @@
     }
   },
   "selector": {
+    "login_method": {
+      "options": {
+        "auto": "Automatic (recommended)",
+        "auth0": "Browser sign-in (Auth0)",
+        "credentials": "Username and password",
+        "device": "Device code"
+      }
+    },
     "vehicle_actions": {
       "options": {
         "lock": "Lock",

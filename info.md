@@ -7,7 +7,9 @@ Configuration is done through the Home Assistant UI.
 
 To add the integration, go to **Settings ➤ Devices & Services ➤ Integrations**, click **➕ Add Integration**, and search for "Audi Connect".
 
-In regions using Audi's Auth0 login, Home Assistant displays a browser sign-in link. After signing in, Audi redirects to a localhost page that may show an unable-to-connect error. Copy the complete URL from the browser address bar and paste it into the Home Assistant form.
+In regions using Audi's Auth0 login (Europe and Canada) Home Assistant displays a browser sign-in link. After signing in, Audi redirects to a localhost page that may show an unable-to-connect error. Copy the complete URL from the browser address bar (or only the code) and paste it into the Home Assistant form. Elsewhere the sign-in method can be chosen: browser sign-in, username and password, or device code.
+
+Requires Home Assistant 2026.12 or newer.
 
 ![image](https://github.com/user-attachments/assets/68f4a38b-f09d-4486-a1a1-ab8a564095ab)
 

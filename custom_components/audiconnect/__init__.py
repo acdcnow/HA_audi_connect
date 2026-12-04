@@ -37,8 +37,10 @@ from .audi_account import (
     AudiAccount,
 )
 from .const import (
+    AUTH0_REFRESH_TOKEN_PREFIX,
     CONF_API_LEVEL,
     CONF_DEVICE_ID,
+    CONF_LOGIN_METHOD,
     CONF_PASSWORD,
     CONF_REFRESH_TOKEN,
     CONF_REGION,
@@ -46,7 +48,11 @@ from .const import (
     CONF_USERNAME,
     DEFAULT_API_LEVEL,
     DOMAIN,
+    LOGIN_METHOD_AUTH0,
+    LOGIN_METHOD_CREDENTIALS,
+    LOGIN_METHOD_DEVICE,
     PLATFORMS,
+    entry_uses_auth0,
     uses_auth0,
 )
 from .coordinator import AudiDataUpdateCoordinator
@@ -109,6 +115,28 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             new_data.pop(CONF_PASSWORD, None)
             new_data.pop(CONF_USERNAME, None)
         hass.config_entries.async_update_entry(config_entry, version=3, data=new_data)
+
+    if config_entry.version == 3:
+        # v3 -> v4: record which grant the entry signs in with, so reauth and
+        # reconfigure no longer have to infer it from the region.
+        new_data = {**config_entry.data}
+        if not new_data.get(CONF_LOGIN_METHOD):
+            refresh_token = new_data.get(CONF_REFRESH_TOKEN)
+            if isinstance(refresh_token, str) and refresh_token.startswith(
+                AUTH0_REFRESH_TOKEN_PREFIX
+            ):
+                new_data[CONF_LOGIN_METHOD] = LOGIN_METHOD_AUTH0
+            elif refresh_token:
+                new_data[CONF_LOGIN_METHOD] = LOGIN_METHOD_DEVICE
+            elif new_data.get(CONF_USERNAME):
+                new_data[CONF_LOGIN_METHOD] = LOGIN_METHOD_CREDENTIALS
+            else:
+                new_data[CONF_LOGIN_METHOD] = (
+                    LOGIN_METHOD_AUTH0
+                    if uses_auth0(new_data.get(CONF_REGION))
+                    else LOGIN_METHOD_CREDENTIALS
+                )
+        hass.config_entries.async_update_entry(config_entry, version=4, data=new_data)
 
     _LOGGER.info("Migration to version %s successful", config_entry.version)
     return True
@@ -395,7 +423,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     if not has_refresh_token and not has_credentials:
         raise ConfigEntryAuthFailed(
             "Audi Connect needs to sign in again"
-            if uses_auth0(config_entry.data.get(CONF_REGION))
+            if entry_uses_auth0(config_entry.data)
             else "Audi Connect needs your myAudi username and password to sign in"
         )
 

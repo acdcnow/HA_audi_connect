@@ -39,6 +39,17 @@ CONF_FILTER_VINS = "filter_vins"
 CONF_REFRESH_AFTER_ACTION = "refresh_vehicle_data_after_action"
 CONF_REFRESH_TOKEN = "refresh_token"
 CONF_UPDATE_SLEEP = "update_sleep"
+CONF_LOGIN_METHOD = "login_method"
+LOGIN_METHOD_AUTO = "auto"
+LOGIN_METHOD_AUTH0 = "auth0"
+LOGIN_METHOD_CREDENTIALS = "credentials"
+LOGIN_METHOD_DEVICE = "device"
+LOGIN_METHODS: tuple[str, ...] = (
+    LOGIN_METHOD_AUTO,
+    LOGIN_METHOD_AUTH0,
+    LOGIN_METHOD_CREDENTIALS,
+    LOGIN_METHOD_DEVICE,
+)
 AUTH0_REFRESH_TOKEN_PREFIX = "auth0:"
 AUTH0_REDIRECT_URI = "http://localhost:8080/myaudi-callback"
 
@@ -65,6 +76,42 @@ def uses_auth0(region: str | None) -> bool:
     return (region or REGION_EUROPE) in AUTH0_REGIONS
 
 
+def default_login_method(region: str | None) -> str:
+    """Return the sign-in method that works in a region without being asked."""
+    return LOGIN_METHOD_AUTH0 if uses_auth0(region) else LOGIN_METHOD_CREDENTIALS
+
+
+def resolve_login_method(method: str | None, region: str | None) -> str:
+    """Return the effective sign-in method for a region.
+
+    ``auto`` (or a missing/unknown value) follows the region. Europe and Canada
+    only accept the Auth0 browser flow — the legacy password and device-code
+    grants answer ``invalid assertion headers`` there — so those choices are
+    upgraded instead of creating an entry that cannot sign in.
+    """
+    if uses_auth0(region):
+        return LOGIN_METHOD_AUTH0
+    if method in (LOGIN_METHOD_AUTH0, LOGIN_METHOD_DEVICE):
+        return method
+    return LOGIN_METHOD_CREDENTIALS
+
+
+def entry_login_method(entry_data: Mapping[str, Any]) -> str:
+    """Return the sign-in method an existing entry uses."""
+    refresh_token = entry_data.get(CONF_REFRESH_TOKEN)
+    if isinstance(refresh_token, str) and refresh_token.startswith(
+        AUTH0_REFRESH_TOKEN_PREFIX
+    ):
+        # The token decides: it is what a refresh actually talks to.
+        return LOGIN_METHOD_AUTH0
+    method = entry_data.get(CONF_LOGIN_METHOD)
+    if method in (LOGIN_METHOD_AUTH0, LOGIN_METHOD_CREDENTIALS, LOGIN_METHOD_DEVICE):
+        return method
+    if refresh_token:
+        return LOGIN_METHOD_DEVICE
+    return resolve_login_method(None, entry_data.get(CONF_REGION))
+
+
 def entry_uses_auth0(entry_data: Mapping[str, Any]) -> bool:
     """Return whether an entry should reauthenticate with Auth0."""
     refresh_token = entry_data.get(CONF_REFRESH_TOKEN)
@@ -72,6 +119,11 @@ def entry_uses_auth0(entry_data: Mapping[str, Any]) -> bool:
         AUTH0_REFRESH_TOKEN_PREFIX
     ):
         return True
+    method = entry_data.get(CONF_LOGIN_METHOD)
+    if method == LOGIN_METHOD_AUTH0:
+        return True
+    if method in (LOGIN_METHOD_CREDENTIALS, LOGIN_METHOD_DEVICE):
+        return False
     return uses_auth0(entry_data.get(CONF_REGION))
 
 
@@ -91,12 +143,13 @@ PLATFORMS: list[Platform] = [
 
 __all__ = [
     "API_LEVELS",
-    "AUTH0_REFRESH_TOKEN_PREFIX",
     "AUTH0_REDIRECT_URI",
+    "AUTH0_REFRESH_TOKEN_PREFIX",
     "AUTH0_REGIONS",
     "CONF_ACTION",
     "CONF_API_LEVEL",
     "CONF_CARNAME",
+    "CONF_CHARGE_MODE",
     "CONF_CLIMATE_AT_UNLOCK",
     "CONF_CLIMATE_GLASS",
     "CONF_CLIMATE_MODE",
@@ -109,15 +162,15 @@ __all__ = [
     "CONF_DEVICE_ID",
     "CONF_DURATION",
     "CONF_FILTER_VINS",
+    "CONF_LOGIN_METHOD",
     "CONF_PASSWORD",
+    "CONF_PROFILE_ID",
     "CONF_REFRESH_AFTER_ACTION",
     "CONF_REFRESH_TOKEN",
     "CONF_REGION",
     "CONF_SCAN_INITIAL",
     "CONF_SCAN_INTERVAL",
     "CONF_SPIN",
-    "CONF_CHARGE_MODE",
-    "CONF_PROFILE_ID",
     "CONF_TARGET_SOC",
     "CONF_UPDATE_SLEEP",
     "CONF_USERNAME",
@@ -125,12 +178,20 @@ __all__ = [
     "DEFAULT_API_LEVEL",
     "DEFAULT_UPDATE_INTERVAL",
     "DOMAIN",
+    "LOGIN_METHOD_AUTO",
+    "LOGIN_METHOD_AUTH0",
+    "LOGIN_METHOD_CREDENTIALS",
+    "LOGIN_METHOD_DEVICE",
+    "LOGIN_METHODS",
     "MIN_UPDATE_INTERVAL",
     "PLATFORMS",
     "REFRESH_VEHICLE_DATA_COMPLETED_EVENT",
     "REFRESH_VEHICLE_DATA_FAILED_EVENT",
     "REGIONS",
     "UPDATE_SLEEP",
+    "default_login_method",
+    "entry_login_method",
     "entry_uses_auth0",
+    "resolve_login_method",
     "uses_auth0",
 ]

@@ -8,7 +8,10 @@
 ## Notices
 
 > [!Important]
-> **Authentication status.** Audi's legacy device and refresh flows are blocked in affected regions. The integration now uses the interactive myAudi Auth0/PKCE flow there. Existing entries that fail with `invalid assertion headers` will request reauthentication. See [#903](https://github.com/audiconnect/audi_connect_ha/issues/903) for background.
+> **Authentication status.** Audi blocks its legacy password and device-code grants in Europe and Canada (`invalid assertion headers`). Those regions use the interactive myAudi Auth0/PKCE flow; elsewhere any of the three sign-in methods can be chosen. See [#903](https://github.com/audiconnect/audi_connect_ha/issues/903) for background.
+
+> [!Note]
+> This version requires **Home Assistant 2026.12** or newer.
 
 Due to API changes, **currently not all functionality is available**. Please open a issue to report the topics you are missing.
 
@@ -51,7 +54,17 @@ Configuration is done through the Home Assistant UI.
 
 To add the integration, go to **Settings ➤ Devices & Services ➤ Integrations**, click **➕ Add Integration**, and search for "Audi Connect".
 
-For Auth0 regions, Home Assistant displays an Audi login link. Open it in a private browser window and sign in. Audi redirects to its registered `http://localhost:8080/myaudi-callback` URL; an unable-to-connect page is expected because no local server is required. Copy the complete URL from the browser address bar and paste it into the Home Assistant form. Home Assistant validates the OAuth state and exchanges the one-time code using PKCE.
+### Sign-in methods
+
+| Method | Regions | How it works |
+| ------ | ------- | ------------ |
+| Browser sign-in (Auth0) | every region | Home Assistant shows an Audi login link. Open it in a private browser window and sign in. Audi redirects to its registered `http://localhost:8080/myaudi-callback` URL; an unable-to-connect page is expected because no local server is required. Copy the complete URL from the browser address bar (or only the `code`, if the browser hides the address bar) and paste it into the Home Assistant form. Home Assistant validates the OAuth state and exchanges the one-time code using PKCE. |
+| Username and password | outside Europe and Canada | Home Assistant signs in with the myAudi account directly. |
+| Device code | outside Europe and Canada | Home Assistant shows a code and a link; approve it in your Audi account. Useful when the password form is not accepted. |
+
+Leave the method on **Automatic** to follow the region: browser sign-in in Europe and Canada, username and password elsewhere. In Europe and Canada the browser sign-in is the only method Audi accepts, so the other choices are upgraded to it. Changing the method later via **Reconfigure** asks you to sign in again.
+
+For Auth0 entries the integration talks to the CARIAD API only. The legacy endpoints that provide the short- and long-term trip statistics reject that token, so those sensors stay unavailable; everything that comes from the vehicle status, charging, climatisation and position endpoints works.
 
 ### Configuration Variables
 
@@ -146,6 +159,20 @@ Vehicles that do not report a capability list are unaffected and keep the previo
 Flashes the vehicle's lights for ten seconds. The car must have reported a position, because the API requires one; the control refuses rather than sending a request that would be rejected.
 
 The horn is not exposed. The endpoint that flashes the lights also sounds them together, one string apart, and the integration sends only the flash mode with no way for a caller to reach the other.
+
+## Troubleshooting
+
+**"Audi rejected the authorization code"** — the pasted code had already been used or had expired (they are single use and short lived). The form now issues a fresh sign-in link automatically; open the new link and paste the new redirect.
+
+**"The myAudi callback URL is invalid or belongs to a different sign-in attempt"** — paste the complete address from the browser address bar (it starts with `http://localhost:8080/myaudi-callback?code=…&state=…`). If the browser hides the address bar, pasting only the `code` value works too. Do not use a redirect from an older sign-in attempt.
+
+**"Audi rejected the sign-in because this account region requires the browser sign-in"** — the account is in a region where Audi only accepts the interactive flow. Open **Reconfigure**, set the sign-in method to **Browser sign-in (Auth0)**, and sign in again.
+
+**Sign-in succeeds but the entry asks to sign in again on every restart** — Audi rotates the refresh token and the integration stores the newest one in the config entry. A restored or copied entry therefore needs one new sign-in.
+
+**Lock, unlock, engine start or climate control fails** — these actions need the S-PIN configured. For browser sign-in entries the lock and unlock commands are sent through the CARIAD vehicle API; a 403 there usually means a wrong S-PIN or a car whose myAudi services do not include the action.
+
+**Something else** — download the diagnostics from **Settings ➤ Devices & Services ➤ Audi Connect ➤ Download diagnostics**. They contain the entry configuration and the vehicles with the sign-in material, VINs and positions redacted, so they are safe to attach to an issue.
 
 ## Service Actions
 

@@ -7,11 +7,12 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 from datetime import datetime, timedelta, UTC
 from hashlib import sha256, sha512
 from typing import Any, NoReturn
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from aiohttp import ClientResponseError
 from bs4 import BeautifulSoup
@@ -41,6 +42,12 @@ CHARGING_CONFIRM_SLEEP = 5
 # expire before the failure was visible and report it as merely unconfirmed.
 CLIMATISATION_CONFIRM_ATTEMPTS = 8
 CLIMATISATION_CONFIRM_SLEEP = 10
+
+# Endpoint discovery costs three requests to Audi (markets, the market
+# configuration and the IDK openid-configuration). What it returns only changes
+# with an app release, so one round per half day is plenty and a Home Assistant
+# restart does not spend them again.
+DISCOVERY_TTL_SECONDS = 12 * 60 * 60
 
 
 # The settings the car round-trips. Anything outside this set is rejected rather
@@ -298,6 +305,7 @@ class AudiService:
         self._uses_auth0 = False
         self._client_id = ""
         self._authorizationServerBaseURLLive = ""
+        self._discovered_at: float = 0.0
         self._api_level = api_level
 
         if self._api_level is None:
@@ -412,13 +420,6 @@ class AudiService:
         self._api.use_token(self._bearer_token_json)
         return await self._api.get(
             self.__get_cariad_url_for_vin(vin, "parkingposition")
-        )
-
-    async def get_operations_list(self, vin: str):
-        self._api.use_token(self.vwToken)
-        return await self._api.get(
-            "https://mal-1a.prd.ece.vwg-connect.com/api/rolesrights/operationlist/v3/vehicles/"
-            + vin.upper()
         )
 
     async def get_timer(self, vin: str):
@@ -699,7 +700,57 @@ class AudiService:
 
         return self.__build_url(base_url, path_and_query, **path_and_query_kwargs)
 
+    async def _set_vehicle_lock_bff(self, vin: str, lock: bool) -> None:
+        """Lock or unlock through the CARIAD BFF.
+
+        An Auth0 session must not use the legacy ``rlu_v1`` rolesrights flow: it
+        answers 403 on cars where that service is not provisioned, and its
+        SHA-512 S-PIN challenge is not what the current app sends. The BFF takes
+        the S-PIN in the body and reports the outcome through pendingrequests.
+        """
+        action = "lock" if lock else "unlock"
+        headers = {"Authorization": "Bearer " + self._bearer_token_json["access_token"]}
+        body: dict[str, Any] = {}
+        if self._spin:
+            body["spin"] = self._spin
+
+        async def post(path: str, payload: dict[str, Any]) -> Any:
+            try:
+                return await self._api.request(
+                    "POST",
+                    self.__get_cariad_url_for_vin(vin, path),
+                    headers=headers,
+                    data=json.dumps(payload),
+                )
+            except ClientResponseError as err:
+                if err.status == 204:
+                    # Accepted without a request id, so there is nothing to
+                    # confirm through pendingrequests.
+                    return None
+                raise
+
+        try:
+            response = await post(f"access/{action}", body)
+        except ClientResponseError as err:
+            if err.status != 404:
+                raise
+            # Older firmware only exposes the combined route.
+            response = await post("access/lock-unlock", {"action": action, **body})
+
+        request_id = None
+        if isinstance(response, dict):
+            request_id = response.get("requestID")
+            data = response.get("data")
+            if isinstance(data, dict):
+                request_id = request_id or data.get("requestID")
+        if request_id:
+            await self.check_bff_request_succeeded(vin, request_id)
+
     async def set_vehicle_lock(self, vin: str, lock: bool):
+        if self._uses_auth0:
+            await self._set_vehicle_lock_bff(vin, lock)
+            return
+
         security_token = await self._get_security_token(
             vin, "rlu_v1/operations/" + ("LOCK" if lock else "UNLOCK")
         )
@@ -1591,7 +1642,7 @@ class AudiService:
             "Content-Type": "application/x-www-form-urlencoded",
         }
         encoded = urlencode(data, encoding="utf-8").replace("+", "%20")
-        _rsp, rsptxt = await self._api.request(
+        rsp, rsptxt = await self._api.request(
             "POST",
             _AUTH0_TOKEN_ENDPOINT,
             encoded,
@@ -1599,7 +1650,21 @@ class AudiService:
             allow_redirects=False,
             rsp_wtxt=True,
         )
-        result = json.loads(rsptxt)
+        try:
+            result = json.loads(rsptxt)
+        except ValueError:
+            # Auth0 answers an HTML error page for an outage or a WAF block.
+            # Reporting that as a token rejection would hide the real cause.
+            raise AudiTokenRefreshError(
+                f"{context}: HTTP {rsp.status} without a JSON body"
+            ) from None
+        if not isinstance(result, dict):
+            raise AudiTokenRefreshError(f"{context}: unexpected response body")
+        if result.get("error") == "invalid_client":
+            # The discovered client id is no longer accepted. Drop the cached
+            # discovery so the next attempt asks Audi for the current one
+            # instead of repeating a doomed request for the rest of the TTL.
+            self._discovered_at = 0.0
         if "access_token" not in result:
             _raise_refresh_rejected(context, result, rsptxt)
         return result
@@ -1627,7 +1692,7 @@ class AudiService:
             "state": state,
             "ui_locales": f"{self._language}-{self._country.upper()}",
         }
-        return f"{_AUTH0_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+        return f"{_AUTH0_AUTHORIZATION_ENDPOINT}?{urlencode(params, quote_via=quote)}"
 
     async def login_with_auth0_code(self, code: str, code_verifier: str) -> str:
         """Exchange an interactive Auth0 authorization code."""
@@ -1797,13 +1862,24 @@ class AudiService:
             _LOGGER.exception("Refresh token failed")
             return False
 
-    async def _discover_endpoints(self) -> None:
+    async def _discover_endpoints(self, *, force: bool = False) -> None:
         """Resolve the dynamic client id and OIDC endpoints.
 
         Fetches the market configuration and the IDK openid-configuration and
         stores the client id, token endpoint, AZS/mbboauth base URLs and the
         device-authorization endpoint on the instance.
+
+        The result is cached for ``DISCOVERY_TTL_SECONDS``; pass ``force=True``
+        to ask Audi again (e.g. when a token exchange reports an unknown
+        client).
         """
+        if (
+            not force
+            and self._discovered_at
+            and time.monotonic() - self._discovered_at < DISCOVERY_TTL_SECONDS
+        ):
+            return
+
         self._api.use_token(None)
         self._api.set_xclient_id(None)
         self.xclientId = None
@@ -1870,6 +1946,8 @@ class AudiService:
             self._deviceAuthorizationEndpoint = openidcfg_json[
                 "device_authorization_endpoint"
             ]
+
+        self._discovered_at = time.monotonic()
 
     async def login(self, user: str, password: str) -> None:
         """Username/password login (authorization-code flow).
